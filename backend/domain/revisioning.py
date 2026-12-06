@@ -2,7 +2,7 @@
 
 from fastapi import HTTPException
 
-from domain import directory, route_inventory
+from domain import directory, plaque_registry, route_inventory
 
 
 def create(conn, zone_code, route_code, name, layout, actor):
@@ -23,14 +23,17 @@ def revise(conn, version_id, layout, actor):
         raise HTTPException(409, "岩点布局未改变")
     conn.execute("UPDATE route_versions SET status = 'retired' WHERE id = %s", (version_id,))
     conn.execute(
-        "UPDATE repeat_rounds SET status = 'void', closed_at = now() "
+        "UPDATE repeat_rounds SET status = 'void', closed_at = now(), voided_at = now() "
         "WHERE target_version = %s AND status = 'open'", (version_id,),
     )
     conn.execute(
-        "UPDATE grade_plaques SET withdrawn_at = now() WHERE version_id = %s AND withdrawn_at IS NULL",
+        "UPDATE grade_plaques SET withdrawn_at = now(), withdraw_reason = '线路改点' "
+        "WHERE version_id = %s AND withdrawn_at IS NULL",
         (version_id,),
     )
-    return route_inventory.new_version(conn, previous["route_code"], previous["revision"] + 1, layout, actor)
+    created = route_inventory.new_version(conn, previous["route_code"], previous["revision"] + 1, layout, actor)
+    plaque_registry.revalidate_zone(conn, policy["code"], "线路改点")
+    return created
 
 
 def set_anchor(conn, zone_code, version_id, grade):

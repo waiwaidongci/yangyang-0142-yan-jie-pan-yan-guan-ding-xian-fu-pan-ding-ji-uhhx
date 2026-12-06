@@ -2,7 +2,12 @@
 
 from fastapi import HTTPException
 
-from domain import directory, route_inventory
+from domain import directory, plaque_registry, route_inventory
+
+# Late-arriving sessions are invalidated after they may already have supported
+# a plaque.  Voiding keeps the record for audit but takes its comparisons out
+# of every evidence set, so dependent plaques must be revalidated.
+VOID_REASON = "晚到复攀场次作废"
 
 
 def find_round(conn, round_id):
@@ -54,3 +59,29 @@ def close_round(conn, round_id):
     return conn.execute(
         "UPDATE repeat_rounds SET status = 'closed', closed_at = now() WHERE id = %s RETURNING *", (round_id,)
     ).fetchone()
+
+
+def void_round(conn, round_id):
+    """Invalidate a sealed (or still open) session and revalidate its zone.
+
+    Returns the voided round together with the plaques taken off the front desk.
+    """
+    record = find_round(conn, round_id)
+    target = route_inventory.version(conn, record["target_version"])
+    directory.zone(conn, target["zone_code"], lock=True)
+    record = find_round(conn, round_id)
+    if record["status"] == "void":
+        raise HTTPException(409, "复攀场次已经作废")
+    voided = conn.execute(
+        "UPDATE repeat_rounds SET status = 'void', closed_at = COALESCE(closed_at, now()), "
+        "voided_at = now() WHERE id = %s RETURNING *", (round_id,),
+    ).fetchone()
+    withdrawn = plaque_registry.revalidate_zone(conn, target["zone_code"], VOID_REASON)
+    return {
+        **voided,
+        "withdrawn_plaques": [
+            {"version_id": plaque["version_id"], "route": plaque["route_code"]}
+            for plaque in withdrawn
+        ],
+        "withdrawn_reason": VOID_REASON if withdrawn else None,
+    }

@@ -1,10 +1,12 @@
-"""Queue, calculate and retain evidence-qualified grade recommendations."""
+"""Queue, calculate and retain leave-one-tester-out grade recommendations."""
 
+from dataclasses import asdict
 from uuid import uuid4
 
 from fastapi import HTTPException
+from psycopg.types.json import Jsonb
 
-from domain import bradley_terry, directory, evidence_selection, grading_scale, route_inventory
+from domain import consensus, directory, evidence_selection, route_inventory
 from foundation.jobs import enqueue
 
 ASSESSMENT_JOB = "assess-route-grade"
@@ -27,17 +29,17 @@ def request(conn, version_id):
 def calculate(conn, payload):
     target_id = payload["version_id"]
     policy = lock_trial(conn, target_id)
-    evidence = evidence_selection.select(conn, target_id, policy)
-    score = probability = grade = None
-    if evidence.state == "eligible":
-        score, probability = bradley_terry.fit(evidence.edges, policy["anchor_version"], target_id)
-        grade = grading_scale.proposed_grade(policy["anchor_grade"], score)
+    rows = evidence_selection.zone_rows(conn, policy)
+    evidence = evidence_selection.build(target_id, policy, rows)
+    verdict = consensus.evaluate(target_id, policy, rows=rows)
     value = conn.execute(
         "INSERT INTO grade_assessments (id, version_id, evidence_digest, independent_testers, "
-        "evidence_pairs, evidence_state, difficulty, proposed_grade, win_probability) "
-        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING *",
+        "evidence_pairs, evidence_state, difficulty, proposed_grade, win_probability, "
+        "consensus_state, selection_reason, replicate_results) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING *",
         (uuid4(), target_id, evidence.digest, evidence.independent_testers, len(evidence.edges),
-         evidence.state, score, grade, probability),
+         evidence.state, verdict.difficulty, verdict.grade, verdict.probability,
+         verdict.state, verdict.reason, Jsonb([asdict(run) for run in verdict.replicates])),
     ).fetchone()
     value["id"] = str(value["id"])
     value["created_at"] = value["created_at"].isoformat()

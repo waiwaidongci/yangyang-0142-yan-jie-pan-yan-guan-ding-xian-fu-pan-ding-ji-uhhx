@@ -60,3 +60,10 @@ def add_comparison(round_id: PositiveID, body: PairingBody, actor=Operator):
 def seal(round_id: PositiveID, actor=Operator):
     with transaction() as conn:
         return blind_rounds.close_round(conn, round_id)
+
+
+@router.post("/repeat-rounds/{round_id}/void")
+def invalidate(round_id: PositiveID, actor=Operator):
+    """Mark a late-arriving session as void and withdraw dependent plaques."""
+    with transaction() as conn:
+        return blind_rounds.void_round(conn, round_id)
